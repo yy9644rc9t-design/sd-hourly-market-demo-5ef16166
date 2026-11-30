@@ -1,0 +1,86 @@
+{
+  "schemaVersion": 1,
+  "state": "available",
+  "checkedAt": "2026-11-30T03:43:37.624Z",
+  "freshUntil": "2026-11-30T04:13:37.624Z",
+  "todayState": "available",
+  "yesterdayState": "available",
+  "formalDates": [
+    "2026-11-29"
+  ],
+  "source": {
+    "name": "山东电力交易中心 · 现货统一结算点公开小时表",
+    "url": "https://pmos.sd.sgcc.com.cn/pxf-phbsd-settlement-infpubdisclosure/#/pxf-phbsd-settlement-infpubdisclosure/homePage/index",
+    "formalEndpoint": "https://pmos.sd.sgcc.com.cn/px-phbsd-settlement-infpubdisclosure/etrade-non/queryActualMarketTradePrice",
+    "temporaryEndpoint": "https://pmos.sd.sgcc.com.cn/px-phbsd-settlement-infpubdisclosure/etrade-non/queryActualMarketTradePriceTemporary",
+    "unit": "CNY/MWh",
+    "timeZone": "Asia/Shanghai"
+  },
+  "series": [
+    {
+      "date": "2026-11-29",
+      "status": "formal",
+      "fetchedAt": "2026-11-30T03:43:37.624Z",
+      "prices": [
+        470.53,
+        419.33,
+        376.31,
+        379.53,
+        370.99,
+        304.81,
+        32.4,
+        190.98,
+        -80,
+        -80,
+        -80,
+        -80,
+        -80,
+        -80,
+        -80,
+        -56.02,
+        117.73,
+        184.15,
+        51.67,
+        47.24,
+        334.76,
+        122.84,
+        132.65,
+        -4.29
+      ]
+    },
+    {
+      "date": "2026-11-30",
+      "status": "temporary",
+      "fetchedAt": "2026-11-30T03:43:37.624Z",
+      "prices": [
+        -1.11,
+        121.9,
+        304.28,
+        312.97,
+        295.39,
+        307.4,
+        154.73,
+        -0.67,
+        250.27,
+        -65.99,
+        -80,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  ],
+  "windowStartedAt": "2026-11-30T03:41:45.000Z",
+  "expiresAt": "2026-12-07T03:41:45.000Z",
+  "collectionMode": "manual"
+}
