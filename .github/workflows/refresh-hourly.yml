@@ -1,0 +1,64 @@
+name: Refresh public hourly prices
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+
+concurrency:
+  group: shandong-public-price-feed-main
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main' && !github.event.repository.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Read feed source
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Use Node.js 20
+        uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+          package-manager-cache: false
+
+      - name: Check the public disclosure
+        id: refresh
+        env:
+          FEED_START_AT: ${{ vars.FEED_START_AT }}
+          FEED_END_AT: ${{ vars.FEED_END_AT }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$FEED_START_AT" ]; then
+            export FEED_START_AT="$(gh api "repos/$GITHUB_REPOSITORY" --jq .created_at)"
+          fi
+          node --test feed.test.cjs
+          node feed.cjs
+
+      - name: Publish the successfully checked snapshot
+        if: steps.refresh.outputs.state == 'available'
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- latest.json
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git commit -m 'Refresh official hourly price snapshot'
+          git push origin HEAD:refs/heads/main
+
+      - name: Stop the schedule at the cutoff
+        if: steps.refresh.outputs.state == 'expired'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/refresh-hourly.yml/disable"
