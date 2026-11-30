@@ -63,15 +63,29 @@ function parseDisclosure(payload, date, status, checkedAt) {
 }
 
 async function readOfficial(url, body) {
-  const result = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json;charset=UTF-8' },
-    body: JSON.stringify(body),
-    redirect: 'error',
-    signal: AbortSignal.timeout(6500),
-  });
+  let result;
+  try {
+    result = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json;charset=UTF-8' },
+      body: JSON.stringify(body),
+      redirect: 'error',
+      signal: AbortSignal.timeout(6500),
+    });
+  } catch (error) {
+    const code = error?.cause?.code;
+    const kind = typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,39}$/.test(code)
+      ? code : (error?.name === 'TimeoutError' ? 'timeout' : 'request failed');
+    throw new Error(`Official disclosure transport: ${kind}`);
+  }
   if (!result.ok) throw new Error(`Official disclosure returned HTTP ${result.status}`);
-  return result.json();
+  try {
+    return await result.json();
+  } catch (error) {
+    const type = result.headers.get('content-type')?.split(';')[0]?.trim();
+    const media = type && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(type) ? type : 'unspecified media type';
+    throw new Error(`Official disclosure returned non-JSON content (${media})`);
+  }
 }
 
 async function refreshFeed({ now = new Date(), read = readOfficial, previous } = {}) {
@@ -79,12 +93,16 @@ async function refreshFeed({ now = new Date(), read = readOfficial, previous } =
   const { today,yesterday } = daysAt(at);
   const previousFormal = (previous?.series || []).filter(row => isRecord(row) && row.status === 'formal').map(row => row.date);
   const alreadyFormal = new Set([...previousFormal,...(previous?.formalDates || [])].filter(date => date === today || date === yesterday));
+  const diagnostics = [];
 
   async function get(date, status) {
     try {
       const result = await read(ENDPOINTS[status], { pdate:date,name:'',list:[] });
-      return parseDisclosure(result,date,status,at);
+      const record = parseDisclosure(result,date,status,at);
+      if (!record) diagnostics.push(`${date}/${status}: no usable hours in disclosure`);
+      return record;
     } catch (error) {
+      diagnostics.push(`${date}/${status}: ${error?.message || 'read failed'}`);
       return null;
     }
   }
@@ -94,7 +112,7 @@ async function refreshFeed({ now = new Date(), read = readOfficial, previous } =
     get(yesterday,'formal').then(formal => formal || (!alreadyFormal.has(yesterday) ? get(yesterday,'temporary') : null)),
   ]);
   const series = [prior,current].filter(Boolean);
-  if (series.length === 0) throw new Error('No elapsed official prices from the latest two trading dates');
+  if (series.length === 0) throw new Error(`No elapsed official prices from the latest two trading dates. ${diagnostics.join(' | ')}`);
   for (const row of series) {
     if (row.status === 'formal') alreadyFormal.add(row.date);
   }
