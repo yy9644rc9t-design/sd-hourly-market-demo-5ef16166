@@ -70,7 +70,7 @@ async function readOfficial(url, body) {
       headers: { 'Content-Type': 'application/json;charset=UTF-8' },
       body: JSON.stringify(body),
       redirect: 'error',
-      signal: AbortSignal.timeout(6500),
+      signal: AbortSignal.timeout(20000),
     });
   } catch (error) {
     const code = error?.cause?.code;
@@ -78,9 +78,12 @@ async function readOfficial(url, body) {
       ? code : (error?.name === 'TimeoutError' ? 'timeout' : 'request failed');
     throw new Error(`Official disclosure transport: ${kind}`);
   }
-  if (!result.ok) throw new Error(`Official disclosure returned HTTP ${result.status}`);
+  if (result.status !== 200) throw new Error(`Official disclosure returned HTTP ${result.status}`);
   try {
-    return await result.json();
+    const payload = await result.json();
+    const version = url === ENDPOINTS.formal ? 'formal' : 'temporary';
+    console.log(`Official disclosure HTTP 200 JSON ${body.pdate}/${version}`);
+    return payload;
   } catch (error) {
     const type = result.headers.get('content-type')?.split(';')[0]?.trim();
     const media = type && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(type) ? type : 'unspecified media type';
