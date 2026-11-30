@@ -2,6 +2,11 @@ name: Refresh public hourly prices
 
 on:
   workflow_dispatch:
+    inputs:
+      connectivity_probe:
+        description: Probe the public HTTPS source without publishing a snapshot
+        type: boolean
+        default: false
   schedule:
     - cron: '7,22,37,52 * * * *'
 
@@ -34,6 +39,7 @@ jobs:
 
       - name: Check the public disclosure
         id: refresh
+        if: inputs.connectivity_probe != true
         env:
           FEED_START_AT: ${{ vars.FEED_START_AT }}
           FEED_END_AT: ${{ vars.FEED_END_AT }}
@@ -44,6 +50,41 @@ jobs:
           fi
           node --test feed.test.cjs
           node feed.cjs
+
+      - name: Inspect official source connectivity
+        if: github.event_name == 'workflow_dispatch' && inputs.connectivity_probe
+        env:
+          FEED_START_AT: ${{ vars.FEED_START_AT }}
+          FEED_END_AT: ${{ vars.FEED_END_AT }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$FEED_START_AT" ]; then
+            FEED_START_AT="$(gh api "repos/$GITHUB_REPOSITORY" --jq .created_at)"
+          fi
+          start="$(date -u -d "$FEED_START_AT" +%s)"
+          end="$(date -u -d "${FEED_END_AT:-2026-12-08T04:00:00Z}" +%s)"
+          now="$(date -u +%s)"
+          if (( now < start || now >= end || now >= start + 7 * 86400 )); then
+            echo 'Feed window closed. No official source request made.'
+            exit 0
+          fi
+          node <<'JS'
+          const { resolve4, resolve6 } = require('node:dns/promises');
+          const endpoint = require('./feed.cjs').ENDPOINTS.temporary;
+          const host = new URL(endpoint).hostname;
+          Promise.all([['A',resolve4],['AAAA',resolve6]].map(async ([family,lookup]) => {
+            try { console.log(`${family}: ${(await lookup(host)).join(', ')}`); }
+            catch (error) { console.log(`${family}: ${error.code}`); }
+          }));
+          JS
+          today="$(TZ=Asia/Shanghai date +%F)"
+          endpoint="$(node -p "require('./feed.cjs').ENDPOINTS.temporary")"
+          request="$(printf '{"pdate":"%s","name":"","list":[]}' "$today")"
+          curl --silent --show-error --fail --output /dev/null \
+            --connect-timeout 12 --max-time 25 --proto '=https' \
+            --header 'Content-Type: application/json;charset=UTF-8' --data-raw "$request" \
+            --write-out 'http=%{http_code} connect=%{time_connect}s tls=%{time_appconnect}s total=%{time_total}s media=%{content_type}\n' \
+            "$endpoint"
 
       - name: Publish the successfully checked snapshot
         if: steps.refresh.outputs.state == 'available'
