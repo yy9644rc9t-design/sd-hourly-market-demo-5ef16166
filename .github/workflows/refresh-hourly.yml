@@ -2,6 +2,8 @@ name: Refresh public hourly prices
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
 
 concurrency:
   group: shandong-public-price-feed-main
@@ -12,7 +14,7 @@ permissions: {}
 jobs:
   refresh:
     if: github.ref == 'refs/heads/main' && !github.event.repository.fork
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write

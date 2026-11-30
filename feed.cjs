@@ -20,6 +20,13 @@ const duration = 7 * day;
 const freshness = 30 * 60 * 1000;
 const defaultEndAt = '2026-12-08T04:00:00Z';
 const decimal = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+const unavailableNotice = '未取得源数据，未发布，保留原取数时间';
+const networkErrors = new Set([
+  'EAI_AGAIN','ENOTFOUND','ECONNRESET','ECONNREFUSED','ETIMEDOUT','EHOSTUNREACH','ENETUNREACH','EPIPE',
+  'UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','UND_ERR_SOCKET',
+]);
+
+class SourceUnavailable extends Error {}
 
 function instant(value, label) {
   const timestamp = new Date(value).getTime();
@@ -42,14 +49,18 @@ function isRecord(row) {
 }
 
 function parseDisclosure(payload, date, status, checkedAt) {
-  if (!payload || ![0,'0'].includes(payload.status) || !Array.isArray(payload.data)) return null;
+  if (!payload || ![0,'0'].includes(payload.status) || !Array.isArray(payload.data)) {
+    throw new Error('Unexpected official disclosure envelope');
+  }
   const prices = Array(24).fill(null);
   const closesFrom = Date.parse(`${date}T00:00:00+08:00`);
   for (const point of payload.data) {
     const match = /^(0[1-9]|1\d|2[0-4]):00$/.exec(point?.sj);
-    if (!match) continue;
+    if (point?.sj === '00:00') continue;
+    if (!match) throw new Error('Unexpected hour in official disclosure');
     const endHour = Number(match[1]);
     if (closesFrom + endHour * hour > checkedAt) continue;
+    if (!Object.hasOwn(point,'price')) throw new Error('Unexpected price field in official disclosure');
     const { price } = point;
     if (price == null || (typeof price === 'string' && !price.trim())) continue;
     if (typeof price !== 'number' && (typeof price !== 'string' || !decimal.test(price.trim()))) {
@@ -60,6 +71,16 @@ function parseDisclosure(payload, date, status, checkedAt) {
     prices[endHour - 1] = numeric;
   }
   return prices.some(Number.isFinite) ? { date,status,fetchedAt:new Date(checkedAt).toISOString(),prices } : null;
+}
+
+function describeTransportError(error) {
+  if (error?.name === 'TimeoutError') return new SourceUnavailable('Official disclosure transport: timeout');
+  const cause = error?.cause || error;
+  const codes = Array.isArray(cause?.errors) ? cause.errors.map(item => item.code) : [cause?.code];
+  const safeCodes = codes.filter(code => typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,39}$/.test(code));
+  const message = `Official disclosure transport: ${safeCodes.join(', ') || 'request failed'}`;
+  return codes.length > 0 && codes.every(code => networkErrors.has(code))
+    ? new SourceUnavailable(message) : new Error(message);
 }
 
 async function readOfficial(url, body) {
@@ -73,10 +94,7 @@ async function readOfficial(url, body) {
       signal: AbortSignal.timeout(20000),
     });
   } catch (error) {
-    const code = error?.cause?.code;
-    const kind = typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,39}$/.test(code)
-      ? code : (error?.name === 'TimeoutError' ? 'timeout' : 'request failed');
-    throw new Error(`Official disclosure transport: ${kind}`);
+    throw describeTransportError(error);
   }
   if (result.status !== 200) throw new Error(`Official disclosure returned HTTP ${result.status}`);
   try {
@@ -85,6 +103,8 @@ async function readOfficial(url, body) {
     console.log(`Official disclosure HTTP 200 JSON ${body.pdate}/${version}`);
     return payload;
   } catch (error) {
+    const transport = describeTransportError(error);
+    if (transport instanceof SourceUnavailable) throw transport;
     const type = result.headers.get('content-type')?.split(';')[0]?.trim();
     const media = type && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(type) ? type : 'unspecified media type';
     throw new Error(`Official disclosure returned non-JSON content (${media})`);
@@ -97,6 +117,7 @@ async function refreshFeed({ now = new Date(), read = readOfficial, previous } =
   const previousFormal = (previous?.series || []).filter(row => isRecord(row) && row.status === 'formal').map(row => row.date);
   const alreadyFormal = new Set([...previousFormal,...(previous?.formalDates || [])].filter(date => date === today || date === yesterday));
   const diagnostics = [];
+  let hadNetworkFailure = false;
 
   async function get(date, status) {
     try {
@@ -105,7 +126,9 @@ async function refreshFeed({ now = new Date(), read = readOfficial, previous } =
       if (!record) diagnostics.push(`${date}/${status}: no usable hours in disclosure`);
       return record;
     } catch (error) {
-      diagnostics.push(`${date}/${status}: ${error?.message || 'read failed'}`);
+      if (!(error instanceof SourceUnavailable)) throw new Error(`${date}/${status}: ${error.message}`);
+      hadNetworkFailure = true;
+      diagnostics.push(`${date}/${status}: ${error.message}`);
       return null;
     }
   }
@@ -115,7 +138,12 @@ async function refreshFeed({ now = new Date(), read = readOfficial, previous } =
     get(yesterday,'formal').then(formal => formal || (!alreadyFormal.has(yesterday) ? get(yesterday,'temporary') : null)),
   ]);
   const series = [prior,current].filter(Boolean);
-  if (series.length === 0) throw new Error(`No elapsed official prices from the latest two trading dates. ${diagnostics.join(' | ')}`);
+  if (!series.length) {
+    throw new SourceUnavailable(`No elapsed official prices from the latest two trading dates. ${diagnostics.join(' | ')}`);
+  }
+  if (hadNetworkFailure && series.length < 2) {
+    throw new SourceUnavailable(`Only one recent trading day was verified. ${diagnostics.join(' | ')}`);
+  }
   for (const row of series) {
     if (row.status === 'formal') alreadyFormal.add(row.date);
   }
@@ -176,7 +204,14 @@ async function run({ now, read = readOfficial, outputPath = path.join(__dirname,
   if (at >= cutoff) return { state:'expired' };
   if (at < windowStart) return { state:'waiting' };
 
-  const result = await refreshFeed({now:at,read,previous});
+  let result;
+  try {
+    result = await refreshFeed({now:at,read,previous});
+  } catch (error) {
+    if (!(error instanceof SourceUnavailable)) throw error;
+    if (clock() >= cutoff) return { state:'expired' };
+    return { state:'unavailable',reason:error.message };
+  }
   if (clock() >= cutoff) return { state:'expired' };
   result.windowStartedAt = new Date(windowStart).toISOString();
   result.expiresAt = new Date(cutoff).toISOString();
@@ -190,6 +225,14 @@ async function main() {
   const outputPath = path.join(__dirname,local ? 'latest.local.json' : 'latest.json');
   const result = await run({outputPath,startAt:process.env.FEED_START_AT || undefined,endAt:process.env.FEED_END_AT || defaultEndAt});
   if (process.env.GITHUB_OUTPUT) await fs.appendFile(process.env.GITHUB_OUTPUT, `state=${result.state}\n`);
+  if (result.state === 'unavailable') {
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      await fs.appendFile(process.env.GITHUB_STEP_SUMMARY, `### 采集结果\n\n${unavailableNotice}\n`);
+    }
+    console.log(process.env.GITHUB_ACTIONS === 'true' ? `::notice::${unavailableNotice}` : unavailableNotice);
+    console.log(result.reason);
+    return;
+  }
   if (result.state !== 'available') {
     console.log(`Feed window ${result.state}. No snapshot was changed.`);
     return;
@@ -202,4 +245,4 @@ async function main() {
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
 
-module.exports = { ENDPOINTS, refreshFeed, run, isFresh, defaultEndAt };
+module.exports = { ENDPOINTS, refreshFeed, run, isFresh, defaultEndAt, SourceUnavailable };
